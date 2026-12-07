@@ -107,6 +107,15 @@ inline static bool matches_whole_query(const char* context_ptr,
 double Octagram::Query(const string& context,
                        const string& word,
                        bool is_rear) {
+  return Query(context, word, is_rear, nullptr);
+}
+
+double Octagram::Query(const string& context,
+                       const string& word,
+                       bool is_rear,
+                       std::optional<bool>* whole) {
+  if (whole)
+    whole->reset();
   if (!db_ || context.empty()) {
     return config_->non_collocation_penalty;
   }
@@ -115,13 +124,13 @@ double Octagram::Query(const string& context,
   int n = (std::min)(grammar::kMaxEncodedUnicode,
                      config_->collocation_max_length - 1);
   int context_len = 0;
-  string context_query = grammar::encode(
-      last_n_unicode(context, n, context_len),
-      str_end(context));
+  const char* context_begin = last_n_unicode(context, n, context_len);
+  string context_query = grammar::encode(context_begin, str_end(context));
   int word_query_len = 0;
-  string word_query = grammar::encode(
-      str_begin(word),
-      first_n_unicode(word, n, word_query_len));
+  const char* word_end = first_n_unicode(word, n, word_query_len);
+  string word_query = grammar::encode(str_begin(word), word_end);
+  if (whole && context_begin == str_begin(context) && word_end == str_end(word))
+    *whole = false;
   for (const char* context_ptr = str_begin(context_query);
        context_len > 0;
        --context_len, context_ptr = grammar::next_unicode(context_ptr)) {
@@ -134,6 +143,10 @@ double Octagram::Query(const string& context,
       DLOG(INFO) << "match[" << match.length << "] = "
                  << scale_value(match.value);
       const int collocation_len = context_len + match_len;
+      if (whole && whole->has_value() &&
+          matches_whole_query(context_ptr, context_query, match.length,
+                              word_query))
+        *whole = true;
       if (update_result(result,
                         scale_value(match.value) +
                         (collocation_len >= config_->collocation_min_length ||
@@ -160,6 +173,48 @@ double Octagram::Query(const string& context,
              << " / " << result;
   return result;
 }
+
+#ifdef RIME_HAS_GRAMMAR_WITH_MATCH
+bool Octagram::HasModel() const {
+  return db_ && db_->IsOpen();
+}
+
+double Octagram::QueryWithMatch(const string& context,
+                                const string& word,
+                                bool is_rear,
+                                const string& prefix,
+                                bool& matched) {
+  std::optional<bool> whole;
+  const double weight =
+      Query(context, word, is_rear, context == prefix ? &whole : nullptr);
+  matched = whole.value_or(false);
+  if (whole.has_value() || !HasModel())
+    return weight;
+
+  // The scoring window may not cover the full key. Reuse Lookup with a
+  // one-byte final suffix: a prefix hit of that suffix is an exact key hit.
+  const string text = prefix + word;
+  if (!utf8::is_valid(text.begin(), text.end()))
+    return weight;
+  string key;
+  const char* end = str_end(text);
+  for (const char* p = str_begin(text); p != end;) {
+    const char* next = p;
+    for (int i = 0; i < grammar::kMaxEncodedUnicode && next != end; ++i)
+      utf8::unchecked::next(next);
+    key += grammar::encode(p, next);
+    p = next;
+  }
+  if (!key.empty()) {
+    const string last(1, key.back());
+    key.pop_back();
+    GramDb::Match matches[GramDb::kMaxResults];
+    const int count = db_->Lookup(key, last, matches);
+    matched = count > 0 && matches[count - 1].length == last.size();
+  }
+  return weight;
+}
+#endif
 
 OctagramComponent::OctagramComponent() {}
 

@@ -5,6 +5,7 @@
 #include <rime/component.h>
 #include <rime/resource.h>
 #include <rime/gear/grammar.h>
+#include <optional>
 
 namespace rime {
 
@@ -16,15 +17,31 @@ class GramDb;
 struct GrammarConfig;
 class OctagramComponent;
 
+#ifdef RIME_HAS_GRAMMAR_WITH_MATCH
+class Octagram : public GrammarWithMatch {
+#else
 class Octagram : public Grammar {
+#endif
  public:
   Octagram(Config* config, OctagramComponent* component);
   virtual ~Octagram();
   double Query(const string& context,
                const string& word,
                bool is_rear) override;
+#ifdef RIME_HAS_GRAMMAR_WITH_MATCH
+  bool HasModel() const override;
+  double QueryWithMatch(const string& context,
+                        const string& word,
+                        bool is_rear,
+                        const string& prefix,
+                        bool& matched) override;
+#endif
 
  private:
+  double Query(const string& context,
+               const string& word,
+               bool is_rear,
+               std::optional<bool>* whole);
   the<GrammarConfig> config_;
   GramDb* db_ = nullptr;
 };
